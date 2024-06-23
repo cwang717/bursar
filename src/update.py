@@ -5,6 +5,7 @@ import sys
 
 import dotenv
 import gspread
+from openai import OpenAI
 import pandas as pd
 import requests
 
@@ -18,6 +19,9 @@ def get_maps(maps_sheet):
 
     headers = maps_raw[0]
 
+    if len(maps_raw) == 1:
+        return maps
+    
     splits = [i for i, x in enumerate(maps_raw[1]) if x == ""] + [len(maps_raw[1])]
     min = 0
 
@@ -81,17 +85,49 @@ def update_worksheet(ws: gspread.Worksheet, subset, columns):
     ws_data = pd.DataFrame(ws.get_values(f"A1:{last_col}"), columns=columns).iloc[1:, :]
     sf_data = subset.copy()
 
-    new_data = (
+    new_df = (
         pd.concat([ws_data, sf_data])
         .loc[:, columns]
         .drop_duplicates(subset=["id"], keep="first")
         .assign(posted=lambda x: pd.to_datetime(x["posted"]).dt.strftime("%m/%d/%Y"))
         .sort_values(by=["posted", "account"], ascending=[False, True])
         .fillna("")
-        .values.tolist()
     )
+    print("Finding newly added transactions...")
+    newly_added = new_df.loc[~new_df["id"].isin(ws_data["id"]), :]
+    print(f"Found {len(newly_added)} newly added transactions.")
+
+    # update notes for newly added transactions by call OPENAI API
+    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+    newly_added['category'] = newly_added.apply(lambda row: find_category_with_gpt(client, row), axis=1)
+
+    new_data = new_df.values.tolist()
 
     ws.update(f"A2:{last_col}", new_data, value_input_option="USER_ENTERED")
+
+def find_category_with_gpt(client, row):
+    MODEL="gpt-4o"
+    template = f"""Here are some information of the transaction:
+    - The payee is {row['payee']}.
+    - The amount is {row['amount']}. 
+    - The automatic description is {row['description']}. 
+Can you help me categorize this transaction into one of the following categories: Income, Food, Bills, Shopping, Travel, Medical, Vehicle, or Other? Please ONLY reply with one of the categories surrounded by double curly braces. For example, {{Income}}. Thank you!"""
+
+    completion = client.chat.completions.create(
+        model=MODEL,
+        messages=[
+            {"role": "system", "content": "You are a helpful assistant that helps me categorize my credit card transactions!"},
+            {"role": "user", "content": template}
+        ]
+    )
+
+    response_content = completion.choices[0].message.content
+    print("Assistant: " + response_content)
+    category_start = response_content.find("{{") + 2
+    category_end = response_content.find("}}")
+    category = response_content[category_start:category_end]
+
+    return category
 
 
 def run_update(days_to_fetch):

@@ -3,7 +3,8 @@ version: "3"
 
 services:
   bursar:
-    image: ghcr.io/avirut/bursar:latest
+    # image: ghcr.io/avirut/bursar:latest
+    build: .
     container_name: bursar
     restart: unless-stopped
     env_file:
