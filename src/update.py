@@ -90,22 +90,26 @@ def update_worksheet(ws: gspread.Worksheet, subset, columns):
         .loc[:, columns]
         .drop_duplicates(subset=["id"], keep="first")
         .assign(posted=lambda x: pd.to_datetime(x["posted"]).dt.strftime("%m/%d/%Y"))
+    )
+
+    new_df["newly_added"] = ~new_df["id"].isin(ws_data["id"])
+    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+    new_df["category"] = new_df.apply(lambda x: find_category_with_gpt(client, x), axis=1)
+
+    new_data = (
+        new_df.loc[:, columns]
         .sort_values(by=["posted", "account"], ascending=[False, True])
         .fillna("")
+        .values
+        .tolist()
     )
-    print("Finding newly added transactions...")
-    newly_added = new_df.loc[~new_df["id"].isin(ws_data["id"]), :]
-    print(f"Found {len(newly_added)} newly added transactions.")
-
-    # update notes for newly added transactions by call OPENAI API
-    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
-    newly_added['category'] = newly_added.apply(lambda row: find_category_with_gpt(client, row), axis=1)
-
-    new_data = new_df.values.tolist()
 
     ws.update(f"A2:{last_col}", new_data, value_input_option="USER_ENTERED")
 
 def find_category_with_gpt(client, row):
+    if not row['newly_added']:
+        return row['category']
+
     MODEL="gpt-4o"
     template = f"""Here are some information of the transaction:
     - The payee is {row['payee']}.
